@@ -1,0 +1,32 @@
+name: Build unsigned Zarius IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "Zarius/**"
+      - "Zarius.xcodeproj/**"
+      - "build-unsigned-ipa.sh"
+      - ".github/workflows/unsigned-ipa.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and verify
+        run: bash build-unsigned-ipa.sh "$RUNNER_TEMP/Zarius.ipa"
+      - name: Save IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zarius-unsigned
+          path: ${{ runner.temp }}/Zarius.ipa
+          if-no-files-found: error
+          retention-days: 5
