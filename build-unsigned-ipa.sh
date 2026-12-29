@@ -15,7 +15,7 @@ xcodebuild -project "$project_dir/Zarius.xcodeproj" -target Zarius \
 app="$scratch/products/Zarius.app"
 executable="$app/Zarius"
 test -f "$app/Info.plist" && test -x "$executable"
-/usr/bin/lipo -verify_arch arm64 "$executable"
+/usr/bin/lipo "$executable" -verify_arch arm64
 /usr/bin/plutil -lint "$app/Info.plist"
 if /usr/bin/codesign -d "$executable" >/dev/null 2>&1; then
   /usr/bin/codesign --remove-signature "$executable"
