@@ -69,7 +69,21 @@ struct ChatMessage: Decodable, Identifiable {
     let text: String
 }
 
+private struct LockoutApproval: Decodable, Identifiable {
+    let id: String
+    let account: String
+    let domain: String
+    let status: String
+    let message: String?
+}
+
+private struct LockoutDecision: Encodable {
+    let id: String
+    let decision: String
+}
+
 private struct ChatSnapshot: Decodable {
+    let lockoutApprovals: [LockoutApproval]?
     let messages: [ChatMessage]
     let busy: Bool
     let pushStatus: String
@@ -130,6 +144,10 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 @MainActor
 private final class ChatModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
+    @Published var lockoutApprovals: [LockoutApproval] = []
+    @Published var submittingApproval: String?
+    @Published var approvalError = ""
+    private var submittedApprovals = Set<String>()
     @Published var busy = false
     @Published var sending = false
     @Published var connected = false
@@ -166,6 +184,10 @@ private final class ChatModel: ObservableObject {
         self.address = address
         self.token = token
         messages = []
+        lockoutApprovals = []
+        submittingApproval = nil
+        submittedApprovals = []
+        approvalError = ""
         firstSnapshot = true
         previousReply = nil
         failedPrompt = nil
@@ -203,6 +225,9 @@ private final class ChatModel: ObservableObject {
             let snapshot = try JSONDecoder().decode(ChatSnapshot.self, from: await request("v1/chat"))
             guard revision == pairingRevision, !Task.isCancelled else { return }
             messages = snapshot.messages
+            lockoutApprovals = snapshot.lockoutApprovals ?? []
+            let pendingIDs = Set(lockoutApprovals.filter { $0.status == "pending" }.map(\.id))
+            submittedApprovals.formIntersection(pendingIDs)
             busy = snapshot.busy
             connected = true
             error = ""
@@ -221,6 +246,29 @@ private final class ChatModel: ObservableObject {
             guard revision == pairingRevision, !Task.isCancelled else { return }
             connected = false
             self.error = error.localizedDescription
+        }
+    }
+
+    func approvalIsPending(_ approval: LockoutApproval) -> Bool {
+        approval.status == "pending" && !submittedApprovals.contains(approval.id)
+    }
+
+    func decide(_ choice: String, for approval: LockoutApproval) async {
+        guard connected, submittingApproval == nil, approvalIsPending(approval) else { return }
+        let revision = pairingRevision
+        submittingApproval = approval.id
+        approvalError = ""
+        defer {
+            if revision == pairingRevision { submittingApproval = nil }
+        }
+        do {
+            let body = try JSONEncoder().encode(LockoutDecision(id: approval.id, decision: choice))
+            _ = try await request("v1/lockout-approvals", body: body)
+            guard revision == pairingRevision else { return }
+            submittedApprovals.insert(approval.id)
+        } catch {
+            guard revision == pairingRevision else { return }
+            approvalError = error.localizedDescription
         }
     }
 
@@ -363,7 +411,15 @@ private struct ChatView: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        if chat.messages.isEmpty { welcome }
+                        if chat.messages.isEmpty && chat.lockoutApprovals.isEmpty { welcome }
+                        ForEach(chat.lockoutApprovals) { approval in
+                            lockoutApprovalCard(approval)
+                        }
+                        if !chat.approvalError.isEmpty {
+                            Text(chat.approvalError)
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
                         ForEach(chat.messages) { message in
                             messageRow(message).id(message.id)
                         }
@@ -478,6 +534,32 @@ private struct ChatView: View {
             }
             if phase != .active { voice.stop() }
         }
+    }
+
+    private func lockoutApprovalCard(_ approval: LockoutApproval) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Account lockout").font(.headline)
+            LabeledContent("Account", value: approval.account)
+            LabeledContent("Domain", value: approval.domain)
+            if chat.approvalIsPending(approval) {
+                Text("Unlock this account?").font(.subheadline)
+                HStack {
+                    Button("No") { Task { await chat.decide("no", for: approval) } }
+                        .buttonStyle(.bordered)
+                    Button("Yes, unlock") { Task { await chat.decide("yes", for: approval) } }
+                        .buttonStyle(.borderedProminent)
+                }
+                .disabled(!chat.connected || chat.submittingApproval != nil)
+            } else if approval.status == "pending" {
+                Text("Decision sent. Waiting for Lockout Desk.")
+                    .font(.footnote)
+            } else if let message = approval.message {
+                Text(message).font(.footnote)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private struct SyncKey: Equatable {
