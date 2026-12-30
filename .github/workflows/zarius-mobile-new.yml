@@ -1,0 +1,39 @@
+name: Build new Zarius Mobile IPA
+on:
+  push:
+    branches: [zarius-mobile-new]
+    paths:
+      - 'ZariusMobile/**'
+      - '.github/workflows/zarius-mobile-new.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build unsigned iPhone app
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project ZariusMobile/ZariusMobile.xcodeproj -target ZariusMobile -configuration Release -sdk iphoneos CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/products" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build
+          app="$RUNNER_TEMP/products/ZariusMobile.app"
+          /usr/bin/lipo "$app/ZariusMobile" -verify_arch arm64
+          /usr/bin/plutil -lint "$app/Info.plist"
+          if /usr/bin/codesign -d "$app/ZariusMobile" >/dev/null 2>&1; then
+            /usr/bin/codesign --remove-signature "$app/ZariusMobile"
+          fi
+          test ! -f "$app/embedded.mobileprovision"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          /usr/bin/ditto "$app" "$RUNNER_TEMP/Payload/ZariusMobile.app"
+          /usr/bin/ditto -c -k --keepParent "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/ZariusMobile.ipa"
+          /usr/bin/unzip -t "$RUNNER_TEMP/ZariusMobile.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZariusMobile-unsigned
+          path: ${{ runner.temp }}/ZariusMobile.ipa
+          if-no-files-found: error
+          retention-days: 5
